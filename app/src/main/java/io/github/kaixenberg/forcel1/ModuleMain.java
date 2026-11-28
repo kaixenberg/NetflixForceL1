@@ -87,7 +87,26 @@ public class ModuleMain extends XposedModule {
             i("o.gYk not found (Netflix version changed?): " + t);
         }
 
-        // 4. Log which CryptoProvider Netflix ends up with.
+        // 4. Version-specific: o.gYt.d(gYk) = "should force L3". Netflix makes L3 sticky: if the
+        //    last provider was WIDEVINE_L3 it keeps returning true unless a recovery rule fires,
+        //    even with the L1 flag on. Force it to false.
+        try {
+            Class<?> cfg = cl.loadClass("o.gYk");
+            for (Method m : cl.loadClass("o.gYt").getDeclaredMethods()) {
+                Class<?>[] p = m.getParameterTypes();
+                if (m.getReturnType() != boolean.class || p.length != 1 || p[0] != cfg) continue;
+                hook(m).intercept(chain -> {
+                    Object real = chain.proceed();
+                    if (Boolean.TRUE.equals(real)) i("o.gYt." + m.getName() + " forceL3 true -> false");
+                    return false;
+                });
+                i("hooked o.gYt." + m.getName() + " (sticky-L3 check)");
+            }
+        } catch (Throwable t) {
+            i("o.gYt not found: " + t);
+        }
+
+        // 5. Log which CryptoProvider Netflix ends up with.
         try {
             for (Method m : cl.loadClass("o.gYx").getDeclaredMethods()) {
                 if (!m.getReturnType().getName().endsWith("crypto.api.CryptoProvider")) continue;
