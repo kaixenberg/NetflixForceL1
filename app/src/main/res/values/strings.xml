@@ -1,0 +1,3 @@
+<resources>
+    <string name="desc">Overrides Netflix\'s server-pushed enableWidevineL1=false so the app picks the Widevine L1 crypto provider. Experimental.</string>
+</resources>
