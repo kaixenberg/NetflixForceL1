@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.kaixenberg.forcel1"
         minSdk = 31
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.1"
+        versionCode = 5
+        versionName = "1.2"
     }
 
     signingConfigs {
@@ -44,6 +44,10 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -59,4 +63,5 @@ android {
 
 dependencies {
     compileOnly(libs.libxposed.api)
+    implementation(libs.dexkit)
 }

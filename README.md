@@ -19,28 +19,32 @@ Netflix builds a `WidevineCryptoConfig` from the device config its server pushes
 
 ## What the module hooks
 
-| Hook | Effect |
-| --- | --- |
-| `DeviceConfigData.isWidevineL1Enabled()` | always `true` (stable name) |
-| `SharedPreferencesImpl.getBoolean` for `cs_forced_l3`, `disable_widevine`, `pref_wl1_exception` | always `false` |
-| `o.gYk.<init>` (WidevineCryptoConfig) | L1 flag forced on, also before the config is fetched |
-| `o.gYt.d(gYk)` ("should force L3") | always `false`, breaks the sticky-L3 fallback |
-| `o.gYx.e(...)` (provider selector) | logs the selected `CryptoProvider` |
-| `DeviceConfigData.isDolbyVisionEnabled()` | always `true` (stable name) |
-| `o.jfJ.e(jfq, VideoCodecSelector, jft)` (Dolby Vision gate) | always `true`; logs its inputs |
+Stable (unobfuscated) targets are hooked by name. Obfuscated ones are found at runtime with
+[DexKit](https://github.com/LuckyPray/DexKit) by what they do, so the module keeps working across
+Netflix updates as long as that behaviour stays the same.
+
+| Hook | Found by | Effect |
+| --- | --- | --- |
+| `DeviceConfigData.isWidevineL1Enabled()` | name | always `true` |
+| `DeviceConfigData.isDolbyVisionEnabled()` | name | always `true` |
+| `SharedPreferencesImpl.getBoolean` for `cs_forced_l3`, `disable_widevine`, `pref_wl1_exception` | name | always `false` |
+| WidevineCryptoConfig constructor | class whose `toString` uses `"WidevineCryptoConfig(isWidevineL1Enabled="` | L1 flag forced on, also before the config is fetched |
+| "Should force L3" check | `boolean f(1 arg)` using `"pref_wl1_exception"` and `"nf_drm_esn"` | always `false`, breaks the sticky-L3 fallback |
+| Dolby Vision gate | `boolean f(3 args)` calling `VideoCodecSelector.hasSecureDolbyVisionDecoder$default` | always `true` |
+| CryptoProvider selector | returns `CryptoProvider`, uses `"Falling to L3 when device should support L1"` | logs the selected provider |
+| `VideoCodecSelector.hasSecureDolbyVisionDecoder` | implementation of the interface | logs the real value |
+
+The DexKit scan takes about 0.3 s and runs once per Netflix build; results are cached in
+Netflix's `cache/forcel1-targets.properties`. If a fingerprint stops matching after an update,
+the log says `not found in this Netflix version` and the stable-name hooks still run.
 
 ### Dolby Vision
 
 Netflix requests the `hevc-dv5` profiles only when its DV gate passes: secure playback (L1), the
 server config's `enableDolbyVision`, a secure Dolby Vision decoder (`video/dolby-vision`, e.g.
 `c2.dolby.decoder.hevc.secure`), and a display reporting Dolby Vision. Servers often omit
-`enableDolbyVision` for custom ROMs, so the module forces it on. The other inputs are logged with
-their real values. If the device has no secure DV decoder, playback of DV streams will fail.
-
-The `o.*` names are obfuscated and mapped against **Netflix 9.93.0 build 8 (74808)**. After a
-Netflix update they will likely move; the module then fails silently and Netflix goes back to L3.
-Search the app's dex for the strings `WidevineCryptoConfig(isWidevineL1Enabled=`,
-`Falling to L3 when device should support L1` and `pref_wl1_exception` to re-map them.
+`enableDolbyVision` for custom ROMs, so the module forces it on. If the device has no secure DV
+decoder, playback of DV streams will fail.
 
 ## Requirements
 

@@ -2,22 +2,23 @@ package io.github.kaixenberg.forcel1;
 
 import android.util.Log;
 
+import org.luckypray.dexkit.wrap.DexMethod;
+
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.Properties;
 import java.util.Set;
 
 import io.github.libxposed.api.XposedModule;
 
 /**
  * Runs inside Netflix. Netflix picks its CryptoProvider (WIDEVINE_L1 / WIDEVINE_L3 / LEGACY) from a
- * WidevineCryptoConfig built out of the server-pushed DeviceConfigData. When the server sends
- * {"enableWidevineL1":false} the config's L1 flag is false and the selector returns WIDEVINE_L3
- * without ever trying L1. This module forces that flag (and the local "force L3" prefs) to allow L1.
+ * WidevineCryptoConfig built out of the server-pushed DeviceConfigData, and adds the Dolby Vision
+ * profiles only when its DV gate passes. The server can switch both off for a device
+ * ({"enableWidevineL1":false}, no "enableDolbyVision"); this module turns them back on.
  *
- * Mapped against Netflix 9.93.0 build 8 (74808):
- *   DeviceConfigData.isWidevineL1Enabled()  -> stable name (kotlinx-serialization model)
- *   o.gYk(ZZZLo/jas;)                       -> WidevineCryptoConfig, arg0 = isWidevineL1Enabled
- *   o.gYx.e(Context,gYn,gYk,gYo,omF,pbO)    -> CryptoProvider selector (logged only)
+ * Stable (unobfuscated) targets are hooked by name. Obfuscated ones are found at runtime with
+ * DexKit by what they do (see {@link Targets}), so they survive Netflix updates.
  */
 public class ModuleMain extends XposedModule {
     static final String TAG = "ForceL1";
@@ -37,20 +38,55 @@ public class ModuleMain extends XposedModule {
         if (!NETFLIX.equals(param.getPackageName()) || !param.isFirstPackage()) return;
         ClassLoader cl = param.getClassLoader();
 
-        // 1. Server flag, by stable name.
+        // Stable names first, so they work even if DexKit fails.
+        forceBool(cl, DEVICE_CONFIG, "isWidevineL1Enabled", true);
+        forceBool(cl, DEVICE_CONFIG, "isDolbyVisionEnabled", true);
+        hookL3Prefs(cl);
+
+        Properties t;
         try {
-            Method m = cl.loadClass(DEVICE_CONFIG).getDeclaredMethod("isWidevineL1Enabled");
-            hook(m).intercept(chain -> {
-                Object real = chain.proceed();
-                if (!Boolean.TRUE.equals(real)) i("DeviceConfigData.isWidevineL1Enabled " + real + " -> true");
-                return true;
-            });
-            i("hooked DeviceConfigData.isWidevineL1Enabled");
-        } catch (Throwable t) {
-            e("DeviceConfigData hook failed", t);
+            t = Targets.resolve(param.getApplicationInfo(), BuildConfig.VERSION_CODE, this::i);
+        } catch (Throwable th) {
+            e("DexKit resolution failed; only stable hooks are active", th);
+            return;
         }
 
-        // 2. Local force-L3 prefs.
+        // WidevineCryptoConfig(isWidevineL1Enabled, ...): force arg0. Covers a null
+        // DeviceConfigData (first launch before the config is fetched), which defaults L1 off.
+        String cfg = t.getProperty(Targets.CONFIG_CLASS);
+        if (cfg != null) {
+            try {
+                int n = 0;
+                for (Constructor<?> c : cl.loadClass(cfg).getDeclaredConstructors()) {
+                    Class<?>[] p = c.getParameterTypes();
+                    if (p.length == 0 || p[0] != boolean.class) continue;
+                    hook(c).intercept(chain -> {
+                        Object[] a = chain.getArgs().toArray();
+                        if (!Boolean.TRUE.equals(a[0])) i("WidevineCryptoConfig L1 " + a[0] + " -> true");
+                        a[0] = true;
+                        return chain.proceed(a);
+                    });
+                    n++;
+                }
+                i("hooked " + n + " WidevineCryptoConfig constructor(s) in " + cfg);
+            } catch (Throwable th) {
+                e("WidevineCryptoConfig hook failed", th);
+            }
+        }
+
+        // "Should force L3": Netflix keeps L3 once the last provider was WIDEVINE_L3.
+        hookMethod(cl, t, Targets.STICKY_L3, "sticky-L3 check", false);
+        // Dolby Vision gate: L1 && DV enabled && secure DV decoder && display DV.
+        hookMethod(cl, t, Targets.DV_GATE, "DV gate", true);
+        // Provider selector: log only.
+        hookMethod(cl, t, Targets.SELECTOR, "CryptoProvider selected", null);
+
+        // Diagnostics: the real answer to "has a secure Dolby Vision decoder".
+        String vcs = t.getProperty(Targets.CODEC_SELECTOR);
+        if (vcs != null) forceBool(cl, vcs, "hasSecureDolbyVisionDecoder", null);
+    }
+
+    private void hookL3Prefs(ClassLoader cl) {
         try {
             Method gb = cl.loadClass("android.app.SharedPreferencesImpl")
                     .getDeclaredMethod("getBoolean", String.class, boolean.class);
@@ -64,85 +100,45 @@ public class ModuleMain extends XposedModule {
                 return chain.proceed();
             });
             i("hooked SharedPreferencesImpl.getBoolean");
-        } catch (Throwable t) {
-            e("prefs hook failed", t);
+        } catch (Throwable th) {
+            e("prefs hook failed", th);
         }
+    }
 
-        // 3. Version-specific: the WidevineCryptoConfig itself, covers a null DeviceConfigData
-        //    (first launch before the config is fetched, which also defaults L1 off).
-        try {
-            Class<?> cfg = cl.loadClass("o.gYk");
-            for (Constructor<?> c : cfg.getDeclaredConstructors()) {
-                Class<?>[] p = c.getParameterTypes();
-                if (p.length != 4 || p[0] != boolean.class) continue;
-                hook(c).intercept(chain -> {
-                    Object[] a = chain.getArgs().toArray();
-                    if (!Boolean.TRUE.equals(a[0])) i("WidevineCryptoConfig L1 " + a[0] + " -> true");
-                    a[0] = true;
-                    return chain.proceed(a);
-                });
-                i("hooked o.gYk.<init> (WidevineCryptoConfig)");
-            }
-        } catch (Throwable t) {
-            i("o.gYk not found (Netflix version changed?): " + t);
+    /** Hooks a DexKit-resolved method; returns {@code force} if non-null, else logs the result. */
+    private void hookMethod(ClassLoader cl, Properties t, String key, String label, Object force) {
+        String desc = t.getProperty(key);
+        if (desc == null) {
+            i(label + ": not found in this Netflix version");
+            return;
         }
-
-        // 4. Version-specific: o.gYt.d(gYk) = "should force L3". Netflix makes L3 sticky: if the
-        //    last provider was WIDEVINE_L3 it keeps returning true unless a recovery rule fires,
-        //    even with the L1 flag on. Force it to false.
         try {
-            Class<?> cfg = cl.loadClass("o.gYk");
-            for (Method m : cl.loadClass("o.gYt").getDeclaredMethods()) {
-                Class<?>[] p = m.getParameterTypes();
-                if (m.getReturnType() != boolean.class || p.length != 1 || p[0] != cfg) continue;
-                hook(m).intercept(chain -> {
-                    Object real = chain.proceed();
-                    if (Boolean.TRUE.equals(real)) i("o.gYt." + m.getName() + " forceL3 true -> false");
-                    return false;
-                });
-                i("hooked o.gYt." + m.getName() + " (sticky-L3 check)");
-            }
-        } catch (Throwable t) {
-            i("o.gYt not found: " + t);
-        }
-
-        // 5. Dolby Vision. The server config omits enableDolbyVision (defaults false). Netflix adds
-        //    the hevc-dv5 profiles only when o.jfJ.e(jfq, VideoCodecSelector, jft) passes:
-        //    L1/secure (jfz.u) && DV enabled (jfz.r) && secure DV decoder && display reports DV.
-        forceBool(cl, DEVICE_CONFIG, "isDolbyVisionEnabled", 0, true, null);
-        forceBool(cl, "o.jfz", "r", 0, null, "jfq.r (DV enabled)");
-        forceBool(cl, "o.jfz", "u", 0, null, "jfq.u (secure/L1)");
-        forceBool(cl, "o.jfE", "d", 0, null, "jft.d (display DV)");
-        forceBool(cl, "o.jfD", "hasSecureDolbyVisionDecoder", 1, null, "secure DV decoder");
-        forceBool(cl, "o.jfJ", "e", 3, true, "jfJ.e (DV gate)");
-
-        // 6. Log which CryptoProvider Netflix ends up with.
-        try {
-            for (Method m : cl.loadClass("o.gYx").getDeclaredMethods()) {
-                if (!m.getReturnType().getName().endsWith("crypto.api.CryptoProvider")) continue;
-                hook(m).intercept(chain -> {
-                    Object r = chain.proceed();
-                    i("CryptoProvider selected: " + r);
-                    return r;
-                });
-                i("hooked o.gYx." + m.getName() + " (provider logger)");
-            }
-        } catch (Throwable t) {
-            i("o.gYx not found: " + t);
+            Method m = new DexMethod(desc).getMethodInstance(cl);
+            final Object[] last = {null};
+            hook(m).intercept(chain -> {
+                Object real = chain.proceed();
+                if (!String.valueOf(real).equals(String.valueOf(last[0]))) {
+                    last[0] = real;
+                    i(label + ": " + real + (force != null && !force.equals(real) ? " -> " + force : ""));
+                }
+                return force != null ? force : real;
+            });
+            i("hooked " + label + " = " + desc);
+        } catch (Throwable th) {
+            e(label + " hook failed (" + desc + ")", th);
         }
     }
 
     /**
-     * Hooks every boolean method {@code cls.name} with {@code argc} parameters. Logs the real
-     * value whenever it differs from the last one seen; returns {@code force} if non-null.
+     * Hooks every boolean method {@code cls.name}. Logs the real value whenever it changes;
+     * returns {@code force} if non-null.
      */
-    private void forceBool(ClassLoader cl, String cls, String name, int argc, Boolean force, String label) {
-        String tag = label != null ? label : cls.substring(cls.lastIndexOf('.') + 1) + "." + name;
+    private void forceBool(ClassLoader cl, String cls, String name, Boolean force) {
+        String tag = cls.substring(cls.lastIndexOf('.') + 1) + "." + name;
         try {
             int n = 0;
             for (Method m : cl.loadClass(cls).getDeclaredMethods()) {
-                if (!m.getName().equals(name) || m.getReturnType() != boolean.class
-                        || m.getParameterCount() != argc) continue;
+                if (!m.getName().equals(name) || m.getReturnType() != boolean.class) continue;
                 final Object[] last = {null};
                 hook(m).intercept(chain -> {
                     Object real = chain.proceed();
@@ -155,8 +151,8 @@ public class ModuleMain extends XposedModule {
                 n++;
             }
             i(n > 0 ? "hooked " + tag : tag + ": no matching method");
-        } catch (Throwable t) {
-            i(tag + " not found: " + t);
+        } catch (Throwable th) {
+            e(tag + " hook failed", th);
         }
     }
 }
