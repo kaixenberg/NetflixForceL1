@@ -106,7 +106,17 @@ public class ModuleMain extends XposedModule {
             i("o.gYt not found: " + t);
         }
 
-        // 5. Log which CryptoProvider Netflix ends up with.
+        // 5. Dolby Vision. The server config omits enableDolbyVision (defaults false). Netflix adds
+        //    the hevc-dv5 profiles only when o.jfJ.e(jfq, VideoCodecSelector, jft) passes:
+        //    L1/secure (jfz.u) && DV enabled (jfz.r) && secure DV decoder && display reports DV.
+        forceBool(cl, DEVICE_CONFIG, "isDolbyVisionEnabled", 0, true, null);
+        forceBool(cl, "o.jfz", "r", 0, null, "jfq.r (DV enabled)");
+        forceBool(cl, "o.jfz", "u", 0, null, "jfq.u (secure/L1)");
+        forceBool(cl, "o.jfE", "d", 0, null, "jft.d (display DV)");
+        forceBool(cl, "o.jfD", "hasSecureDolbyVisionDecoder", 1, null, "secure DV decoder");
+        forceBool(cl, "o.jfJ", "e", 3, true, "jfJ.e (DV gate)");
+
+        // 6. Log which CryptoProvider Netflix ends up with.
         try {
             for (Method m : cl.loadClass("o.gYx").getDeclaredMethods()) {
                 if (!m.getReturnType().getName().endsWith("crypto.api.CryptoProvider")) continue;
@@ -119,6 +129,34 @@ public class ModuleMain extends XposedModule {
             }
         } catch (Throwable t) {
             i("o.gYx not found: " + t);
+        }
+    }
+
+    /**
+     * Hooks every boolean method {@code cls.name} with {@code argc} parameters. Logs the real
+     * value whenever it differs from the last one seen; returns {@code force} if non-null.
+     */
+    private void forceBool(ClassLoader cl, String cls, String name, int argc, Boolean force, String label) {
+        String tag = label != null ? label : cls.substring(cls.lastIndexOf('.') + 1) + "." + name;
+        try {
+            int n = 0;
+            for (Method m : cl.loadClass(cls).getDeclaredMethods()) {
+                if (!m.getName().equals(name) || m.getReturnType() != boolean.class
+                        || m.getParameterCount() != argc) continue;
+                final Object[] last = {null};
+                hook(m).intercept(chain -> {
+                    Object real = chain.proceed();
+                    if (!real.equals(last[0])) {
+                        last[0] = real;
+                        i(tag + " = " + real + (force != null && !force.equals(real) ? " -> " + force : ""));
+                    }
+                    return force != null ? force : real;
+                });
+                n++;
+            }
+            i(n > 0 ? "hooked " + tag : tag + ": no matching method");
+        } catch (Throwable t) {
+            i(tag + " not found: " + t);
         }
     }
 }

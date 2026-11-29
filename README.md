@@ -26,6 +26,16 @@ Netflix builds a `WidevineCryptoConfig` from the device config its server pushes
 | `o.gYk.<init>` (WidevineCryptoConfig) | L1 flag forced on, also before the config is fetched |
 | `o.gYt.d(gYk)` ("should force L3") | always `false`, breaks the sticky-L3 fallback |
 | `o.gYx.e(...)` (provider selector) | logs the selected `CryptoProvider` |
+| `DeviceConfigData.isDolbyVisionEnabled()` | always `true` (stable name) |
+| `o.jfJ.e(jfq, VideoCodecSelector, jft)` (Dolby Vision gate) | always `true`; logs its inputs |
+
+### Dolby Vision
+
+Netflix requests the `hevc-dv5` profiles only when its DV gate passes: secure playback (L1), the
+server config's `enableDolbyVision`, a secure Dolby Vision decoder (`video/dolby-vision`, e.g.
+`c2.dolby.decoder.hevc.secure`), and a display reporting Dolby Vision. Servers often omit
+`enableDolbyVision` for custom ROMs, so the module forces it on. The other inputs are logged with
+their real values. If the device has no secure DV decoder, playback of DV streams will fail.
 
 The `o.*` names are obfuscated and mapped against **Netflix 9.93.0 build 8 (74808)**. After a
 Netflix update they will likely move; the module then fails silently and Netflix goes back to L3.
@@ -50,7 +60,7 @@ playback will fail. Disable the module in that case.
 
 ## Tested
 
-POCO F3 (alioth), Android 17 custom ROM, Netflix 9.93.0 build 8: L1 playback works.
+POCO F3 (alioth), Android 17 custom ROM, Netflix 9.93.0 build 8: L1 and Dolby Vision playback work.
 
 ## Build
 

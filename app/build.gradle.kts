@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.kaixenberg.forcel1"
         minSdk = 31
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0"
+        versionCode = 4
+        versionName = "1.1"
     }
 
     signingConfigs {
