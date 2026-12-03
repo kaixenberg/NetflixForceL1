@@ -64,7 +64,7 @@ playback will fail. Disable the module in that case.
 
 ## Tested
 
-POCO F3 (alioth), Android 17 custom ROM, Netflix 9.93.0 build 8 and 9.94.0 build 2: L1 and Dolby Vision playback work.
+POCO F3 (alioth), Android 17 custom ROM, Netflix 9.94.0 build 2 (v1.3) and 9.93.0 build 8 (v1.1 to v1.2): L1 and Dolby Vision playback work.
 
 ## Build
 
