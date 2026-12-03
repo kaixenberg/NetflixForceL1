@@ -19,28 +19,28 @@ Netflix builds a `WidevineCryptoConfig` from the device config its server pushes
 
 ## What the module hooks
 
-Stable (unobfuscated) targets are hooked by name. Obfuscated ones are found at runtime with
-[DexKit](https://github.com/LuckyPray/DexKit) by what they do, so the module keeps working across
-Netflix updates as long as that behaviour stays the same.
+Netflix's code is obfuscated and the names change between builds, so targets are found at runtime
+with [DexKit](https://github.com/LuckyPray/DexKit) by what they do rather than by name.
 
 | Hook | Found by | Effect |
 | --- | --- | --- |
-| `DeviceConfigData.isWidevineL1Enabled()` | name | always `true` |
-| `DeviceConfigData.isDolbyVisionEnabled()` | name | always `true` |
-| `SharedPreferencesImpl.getBoolean` for `cs_forced_l3`, `disable_widevine`, `pref_wl1_exception` | name | always `false` |
+| DeviceConfigData constructor | the model whose kotlinx serializer names both `"enableWidevineL1"` and `"enableDolbyVision"` | sets the fields `isWidevineL1Enabled` and `isDolbyVisionEnabled` to `true` |
 | WidevineCryptoConfig constructor | class whose `toString` uses `"WidevineCryptoConfig(isWidevineL1Enabled="` | L1 flag forced on, also before the config is fetched |
 | "Should force L3" check | `boolean f(1 arg)` using `"pref_wl1_exception"` and `"nf_drm_esn"` | always `false`, breaks the sticky-L3 fallback |
-| Dolby Vision gate | `boolean f(3 args)` calling `VideoCodecSelector.hasSecureDolbyVisionDecoder$default` | always `true` |
-| CryptoProvider selector | returns `CryptoProvider`, uses `"Falling to L3 when device should support L1"` | logs the selected provider |
-| `VideoCodecSelector.hasSecureDolbyVisionDecoder` | implementation of the interface | logs the real value |
+| CryptoProvider selector | uses `"Falling to L3 when device should support L1"` | logs the selected provider |
+| `SharedPreferencesImpl.getBoolean` for `cs_forced_l3`, `disable_widevine`, `pref_wl1_exception` | framework name | always `false` |
 
-The DexKit scan takes about 0.3 s and runs once per Netflix build; results are cached in
-Netflix's `cache/forcel1-targets.properties`. If a fingerprint stops matching after an update,
-the log says `not found in this Netflix version` and the stable-name hooks still run.
+Since Netflix 9.94 the config getters are inlined into direct field reads, so the module writes the
+fields after construction instead of hooking getters. R8 keeps those field names because the class
+is a kotlinx serialization model.
+
+The DexKit scan runs once per Netflix build (0.3 to 4 s); results are cached in Netflix's
+`cache/forcel1-targets.properties`. If a fingerprint stops matching after an update, the log says
+`not found in this Netflix version`.
 
 ### Dolby Vision
 
-Netflix requests the `hevc-dv5` profiles only when its DV gate passes: secure playback (L1), the
+Netflix requests the `hevc-dv5` profiles only when its DV check passes: secure playback (L1), the
 server config's `enableDolbyVision`, a secure Dolby Vision decoder (`video/dolby-vision`, e.g.
 `c2.dolby.decoder.hevc.secure`), and a display reporting Dolby Vision. Servers often omit
 `enableDolbyVision` for custom ROMs, so the module forces it on. If the device has no secure DV
@@ -64,7 +64,7 @@ playback will fail. Disable the module in that case.
 
 ## Tested
 
-POCO F3 (alioth), Android 17 custom ROM, Netflix 9.93.0 build 8: L1 and Dolby Vision playback work.
+POCO F3 (alioth), Android 17 custom ROM, Netflix 9.93.0 build 8 and 9.94.0 build 2: L1 and Dolby Vision playback work.
 
 ## Build
 

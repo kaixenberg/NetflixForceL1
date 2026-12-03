@@ -14,11 +14,11 @@ import io.github.libxposed.api.XposedModule;
 /**
  * Runs inside Netflix. Netflix picks its CryptoProvider (WIDEVINE_L1 / WIDEVINE_L3 / LEGACY) from a
  * WidevineCryptoConfig built out of the server-pushed DeviceConfigData, and adds the Dolby Vision
- * profiles only when its DV gate passes. The server can switch both off for a device
+ * profiles only when the config's DV flag is set (plus real decoder/display checks). The server can switch both off for a device
  * ({"enableWidevineL1":false}, no "enableDolbyVision"); this module turns them back on.
  *
- * Stable (unobfuscated) targets are hooked by name. Obfuscated ones are found at runtime with
- * DexKit by what they do (see {@link Targets}), so they survive Netflix updates.
+ * Obfuscated targets are found at runtime with DexKit by what they do (see {@link Targets}), so
+ * they survive Netflix updates. The device-config class name below is only a fallback.
  */
 public class ModuleMain extends XposedModule {
     static final String TAG = "ForceL1";
@@ -27,6 +27,9 @@ public class ModuleMain extends XposedModule {
             "com.netflix.mediaclient.service.webclient.model.leafs.DeviceConfigData";
 
     /** Local prefs that make Netflix skip or abandon L1. Forced to false. */
+    /** Server config flags forced on. Field names are kept by R8 (kotlinx serialization model). */
+    private static final String[] CONFIG_FLAGS = {"isWidevineL1Enabled", "isDolbyVisionEnabled"};
+
     private static final Set<String> L3_PREFS = Set.of(
             "cs_forced_l3", "disable_widevine", "pref_wl1_exception");
 
@@ -38,9 +41,6 @@ public class ModuleMain extends XposedModule {
         if (!NETFLIX.equals(param.getPackageName()) || !param.isFirstPackage()) return;
         ClassLoader cl = param.getClassLoader();
 
-        // Stable names first, so they work even if DexKit fails.
-        forceBool(cl, DEVICE_CONFIG, "isWidevineL1Enabled", true);
-        forceBool(cl, DEVICE_CONFIG, "isDolbyVisionEnabled", true);
         hookL3Prefs(cl);
 
         Properties t;
@@ -74,16 +74,46 @@ public class ModuleMain extends XposedModule {
             }
         }
 
+        // Server device config: force the L1 and Dolby Vision flags on every instance. Since 9.94
+        // the class is obfuscated and its getters are inlined, but the field names survive.
+        hookDeviceConfig(cl, t.getProperty(Targets.DEVICE_CONFIG, DEVICE_CONFIG));
+
         // "Should force L3": Netflix keeps L3 once the last provider was WIDEVINE_L3.
         hookMethod(cl, t, Targets.STICKY_L3, "sticky-L3 check", false);
-        // Dolby Vision gate: L1 && DV enabled && secure DV decoder && display DV.
-        hookMethod(cl, t, Targets.DV_GATE, "DV gate", true);
         // Provider selector: log only.
         hookMethod(cl, t, Targets.SELECTOR, "CryptoProvider selected", null);
+    }
 
-        // Diagnostics: the real answer to "has a secure Dolby Vision decoder".
-        String vcs = t.getProperty(Targets.CODEC_SELECTOR);
-        if (vcs != null) forceBool(cl, vcs, "hasSecureDolbyVisionDecoder", null);
+    /** After every constructor of the config model, set {@link #CONFIG_FLAGS} to true. */
+    private void hookDeviceConfig(ClassLoader cl, String cls) {
+        try {
+            Class<?> c = cl.loadClass(cls);
+            java.lang.reflect.Field[] fs = new java.lang.reflect.Field[CONFIG_FLAGS.length];
+            for (int k = 0; k < fs.length; k++) {
+                fs[k] = c.getDeclaredField(CONFIG_FLAGS[k]);
+                fs[k].setAccessible(true);
+            }
+            final boolean[] logged = new boolean[fs.length];
+            int n = 0;
+            for (Constructor<?> ctor : c.getDeclaredConstructors()) {
+                hook(ctor).intercept(chain -> {
+                    Object r = chain.proceed();
+                    Object self = chain.getThisObject();
+                    for (int k = 0; k < fs.length; k++) {
+                        boolean real = fs[k].getBoolean(self);
+                        if (!real) {
+                            fs[k].setBoolean(self, true);
+                            if (!logged[k]) { logged[k] = true; i("DeviceConfig." + CONFIG_FLAGS[k] + " false -> true"); }
+                        }
+                    }
+                    return r;
+                });
+                n++;
+            }
+            i("hooked " + n + " DeviceConfig constructor(s) in " + cls);
+        } catch (Throwable th) {
+            e("DeviceConfig hook failed (" + cls + ")", th);
+        }
     }
 
     private void hookL3Prefs(ClassLoader cl) {
@@ -126,33 +156,6 @@ public class ModuleMain extends XposedModule {
             i("hooked " + label + " = " + desc);
         } catch (Throwable th) {
             e(label + " hook failed (" + desc + ")", th);
-        }
-    }
-
-    /**
-     * Hooks every boolean method {@code cls.name}. Logs the real value whenever it changes;
-     * returns {@code force} if non-null.
-     */
-    private void forceBool(ClassLoader cl, String cls, String name, Boolean force) {
-        String tag = cls.substring(cls.lastIndexOf('.') + 1) + "." + name;
-        try {
-            int n = 0;
-            for (Method m : cl.loadClass(cls).getDeclaredMethods()) {
-                if (!m.getName().equals(name) || m.getReturnType() != boolean.class) continue;
-                final Object[] last = {null};
-                hook(m).intercept(chain -> {
-                    Object real = chain.proceed();
-                    if (!real.equals(last[0])) {
-                        last[0] = real;
-                        i(tag + " = " + real + (force != null && !force.equals(real) ? " -> " + force : ""));
-                    }
-                    return force != null ? force : real;
-                });
-                n++;
-            }
-            i(n > 0 ? "hooked " + tag : tag + ": no matching method");
-        } catch (Throwable th) {
-            e(tag + " hook failed", th);
         }
     }
 }

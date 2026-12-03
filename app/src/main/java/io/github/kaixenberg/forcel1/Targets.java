@@ -3,13 +3,9 @@ package io.github.kaixenberg.forcel1;
 import android.content.pm.ApplicationInfo;
 
 import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.FindClass;
 import org.luckypray.dexkit.query.FindMethod;
 import org.luckypray.dexkit.query.enums.StringMatchType;
-import org.luckypray.dexkit.query.matchers.ClassMatcher;
 import org.luckypray.dexkit.query.matchers.MethodMatcher;
-import org.luckypray.dexkit.query.matchers.MethodsMatcher;
-import org.luckypray.dexkit.result.ClassData;
 import org.luckypray.dexkit.result.MethodData;
 import org.luckypray.dexkit.result.MethodDataList;
 
@@ -31,12 +27,8 @@ final class Targets {
     static final String CONFIG_CLASS = "config_class";   // WidevineCryptoConfig
     static final String STICKY_L3 = "sticky_l3";         // "should force L3" check
     static final String SELECTOR = "selector";           // CryptoProvider selector
-    static final String DV_GATE = "dv_gate";             // Dolby Vision support check
-    static final String CODEC_SELECTOR = "codec_selector"; // VideoCodecSelector impl class
+    static final String DEVICE_CONFIG = "device_config"; // server-pushed DeviceConfigData model
 
-    static final String VIDEO_CODEC_SELECTOR =
-            "com.netflix.mediaclient.playerdevicehardwarecapabilities.api.video.VideoCodecSelector";
-    private static final String CRYPTO_PROVIDER = "com.netflix.mediaclient.crypto.api.CryptoProvider";
     private static final String CACHE_FILE = "forcel1-targets.properties";
 
     private Targets() {}
@@ -72,28 +64,20 @@ final class Targets {
                     .returnType("boolean", StringMatchType.Equals, false)
                     .paramCount(1))), log, STICKY_L3), false);
 
-            // CryptoProvider selector: logs this when it falls back from L1.
+            // CryptoProvider selector: logs this when it falls back from L1. (Return type is
+            // obfuscated since 9.94, so match on the string only.)
             put(p, SELECTOR, one(dk.findMethod(FindMethod.create().matcher(MethodMatcher.create()
-                    .usingStrings("Falling to L3 when device should support L1")
-                    .returnType(CRYPTO_PROVIDER, StringMatchType.Equals, false))), log, SELECTOR), false);
+                    .usingStrings("Falling to L3 when device should support L1"))), log, SELECTOR), false);
 
-            // Dolby Vision gate: boolean f(caps, VideoCodecSelector, displayCaps) that asks the
-            // codec selector for a secure DV decoder (a kept, unobfuscated API).
-            put(p, DV_GATE, one(dk.findMethod(FindMethod.create().matcher(MethodMatcher.create()
-                    .returnType("boolean", StringMatchType.Equals, false)
-                    .paramCount(3)
-                    .invokeMethods(MethodsMatcher.create().add(MethodMatcher.create()
-                            .declaredClass(VIDEO_CODEC_SELECTOR)
-                            .name("hasSecureDolbyVisionDecoder$default"))))), log, DV_GATE), false);
-
-            // VideoCodecSelector implementation (diagnostics only).
-            ClassData impl = null;
-            for (ClassData c : dk.findClass(FindClass.create().matcher(ClassMatcher.create()
-                    .addInterface(VIDEO_CODEC_SELECTOR, StringMatchType.Equals, false)))) {
-                if (impl != null) { log.accept(CODEC_SELECTOR + ": multiple matches"); impl = null; break; }
-                impl = c;
+            // DeviceConfigData (obfuscated since 9.94): its kotlinx serializer is the only code
+            // that names both JSON keys. The model is the serializer's outer class.
+            MethodData ser = one(dk.findMethod(FindMethod.create().matcher(MethodMatcher.create()
+                    .usingStrings("enableWidevineL1", "enableDolbyVision"))), log, DEVICE_CONFIG);
+            if (ser != null) {
+                String c = ser.getClassName();
+                int d = c.indexOf('$');
+                p.setProperty(DEVICE_CONFIG, d > 0 ? c.substring(0, d) : c);
             }
-            if (impl != null) p.setProperty(CODEC_SELECTOR, impl.getName());
         }
         log.accept("DexKit scan took " + (System.currentTimeMillis() - t0) + " ms");
 
